@@ -7,7 +7,7 @@ Overview
 
 Prerequisites
 - Python 3.10+ (3.12 tested)
-- CFBD API bearer token (free at https://collegefootballdata.com)
+- CFBD API bearer token (free at https://collegefootballdata.com/key)
 
 Setup
 - Create and activate a virtual environment:

@@ -46,7 +46,8 @@ def make_client() -> cfbd.ApiClient:
     return cfbd.ApiClient(cfg)
 
 
-# -Pull Data
+# Pull Data -> These functions I setup where pretty easy, the api documentation basically writes them out just had to organize
+#Added fallbacks for elo ratings in case they are missing for a game
 def get_fbs_set(api: cfbd.ApiClient, year: int) -> set:
     teams_api = cfbd.TeamsApi(api)
     teams = teams_api.get_fbs_teams(year=year)
@@ -54,9 +55,8 @@ def get_fbs_set(api: cfbd.ApiClient, year: int) -> set:
 
 def get_talent_map(api: cfbd.ApiClient, year: int) -> dict:
     teams_api = cfbd.TeamsApi(api)
-    # talent is a composite roster rating (higher ~ more talent)
     tl = teams_api.get_talent(year=year)
-    # Fallback to prior year if current year not yet available
+
     if not tl:
         try:
             prev = teams_api.get_talent(year=year - 1)
@@ -67,15 +67,12 @@ def get_talent_map(api: cfbd.ApiClient, year: int) -> dict:
 
 def fetch_games_with_elo(api: cfbd.ApiClient, year: int, season_type: str) -> List[cfbd.Game]:
     games_api = cfbd.GamesApi(api)
-    games = games_api.get_games(year=year, season_type=season_type)
-    # Games endpoint includes pregame/postgame Elo 
+    games = games_api.get_games(year=year, season_type=season_type) # has pre and post game elo
     return games
 
 def elo_fallback(api: cfbd.ApiClient, year: int, week: Optional[int], team: str) -> Optional[float]:
-    # Fallback to Ratings API if pregame Elo not in game data
     try:
         ratings_api = cfbd.RatingsApi(api)
-        # get_elo supports year and week filters
         res = ratings_api.get_elo(year=year, week=week, team=team)
         if res:
             return res[0].elo
@@ -84,7 +81,7 @@ def elo_fallback(api: cfbd.ApiClient, year: int, week: Optional[int], team: str)
     return None
 
 
-# Create datasaet
+# Uses panda to create a dataframe. Then populates it with data from the api.
 def build_training_table(
     api: cfbd.ApiClient,
     start_year: int,
@@ -157,7 +154,6 @@ def build_prediction_table(
         h_elo = getattr(g, "home_pregame_elo", None) or elo_fallback(api, year, week, g.home_team)
         a_elo = getattr(g, "away_pregame_elo", None) or elo_fallback(api, year, week, g.away_team)
         if h_elo is None or a_elo is None:
-            # Skip if no ELO
             continue
 
         rows.append({
@@ -184,16 +180,16 @@ def make_pipeline() -> Pipeline:
         solver="liblinear",
         max_iter=200,
         n_jobs=1
-    )
-    clf = CalibratedClassifierCV(base, method="isotonic", cv=3)
-    pipe = Pipeline([
+    ) # uses logistic regression as base model. Penalty is l2 to avoid overfitting. Liblinear is good for small datasets. Max iter is 200 to ensure convergence.
+    clf = CalibratedClassifierCV(base, method="isotonic", cv=3) # uses cross validation to calibrate the model. Isotonic is a non-parametric method that is good for small datasets.
+    pipe = Pipeline([ # creates a pipeline that first imputes missing values, then scales the features, then fits the model.
         ("imputer", SimpleImputer(strategy="median")),
         ("scaler", StandardScaler(with_mean=True, with_std=True)),
         ("clf", clf),
     ])
     return pipe
 
-def timeseries_cv_fit(pipe: Pipeline, X: pd.DataFrame, y: pd.Series) -> Pipeline:
+def timeseries_cv_fit(pipe: Pipeline, X: pd.DataFrame, y: pd.Series) -> Pipeline: #Orders data for time series cross validation
     # Put into chronological older
     tscv = TimeSeriesSplit(n_splits=5)
     _ = [pipe.set_params for _ in tscv.split(X, y)]
@@ -229,10 +225,10 @@ def main(argv=None):
         print(f"Train-period accuracy (naive, for reference only): {acc:.3f}")
         print()
 
-        print(f"Fetching week {args.predict_week} {args.predict_year} matchups…")
+        print(f"Fetching week {args.predict_week} {args.predict_year} matchups")
         pred_df = build_prediction_table(api, args.predict_year, args.predict_week)
         if pred_df.empty:
-            print("No games found for that week (or Elo unavailable).")
+            print("No games found for that week or Elo unavailable.")
             return 0
 
         Xp = pred_df[["elo_diff", "talent_diff", "home_field"]].copy()
@@ -245,7 +241,6 @@ def main(argv=None):
         out = out.sort_values("home_win_prob", ascending=False).reset_index(drop=True)
         cols = ["season", "week", "home", "away", "elo_diff", "talent_diff", "home_field", "home_win_prob", "pick"]
         print(out[cols].to_string(index=False))
-        # Save predictions to CSV for later use
         out.to_csv("picks.csv", index=False)
     return 0
 
